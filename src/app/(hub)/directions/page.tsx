@@ -4,13 +4,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Compass, RefreshCw, TrendingUp, Building2, Receipt, Users, Target,
   Rocket, Briefcase, Sparkles, Send, AlertTriangle, ChevronDown,
-  BarChart3, Table2, FileSpreadsheet, ShieldCheck,
+  BarChart3, Table2, FileSpreadsheet, ShieldCheck, ShieldAlert, Wrench,
+  GitBranch, ExternalLink, CheckCircle2,
 } from "lucide-react";
 
 /**
  * Directions — Kye-only strategy view: live Xero financials with the full
- * P&L embedded, a monthly income/expenses trend, hub growth numbers, and an
- * AI advisor grounded in both.
+ * P&L embedded, a monthly income/expenses trend, hub growth numbers, a
+ * system check of every GitHub repo, and an AI advisor grounded in all three.
  */
 
 interface XeroSnapshot {
@@ -42,12 +43,28 @@ interface GrowthSnapshot {
 }
 interface ChatMsg { role: "user" | "assistant"; text: string }
 
+type Severity = "critical" | "high" | "medium" | "low";
+interface Finding { repo: string; kind: "threat" | "upkeep"; severity: Severity; title: string; detail?: string; url?: string }
+interface RepoHealth {
+  name: string; url: string; private: boolean; archived: boolean; pushed_at: string | null;
+  status: "ok" | "upkeep" | "threat";
+  dependabot: { critical: number; high: number; medium: number; low: number } | null;
+  secret_alerts: number | null; code_alerts: number | null;
+  ci: "success" | "failure" | "none" | "unknown"; dependabot_prs: number;
+}
+interface SystemsSnapshot {
+  configured: boolean; error?: string; checked_at?: string; owner?: string;
+  totals?: { repos: number; threats: number; upkeep: number; critical: number; high: number };
+  repos?: RepoHealth[]; findings?: Finding[];
+}
+
 const aud = (n: number) =>
   n.toLocaleString("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 });
 const aud2 = (n: number) =>
   n.toLocaleString("en-AU", { style: "currency", currency: "AUD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 const SUGGESTIONS = [
+  "Run through the system check — any threats or maintenance across my repos?",
   "Where should we focus to grow recurring revenue?",
   "Read the current numbers — what's the biggest risk right now?",
   "Which of our seven services should we push hardest this quarter?",
@@ -267,11 +284,138 @@ function PnlStatement({ statement, orgName }: { statement: NonNullable<Pnl["stat
   );
 }
 
+const SEV_COLOR: Record<Severity, string> = { critical: "#dc2626", high: "#ea580c", medium: "#d97706", low: "#64748b" };
+const STATUS_COLOR = { threat: "#dc2626", upkeep: "#d97706", ok: "#059669" } as const;
+
+function timeAgo(iso?: string): string {
+  if (!iso) return "";
+  const mins = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.round(mins / 60);
+  return hrs < 48 ? `${hrs} h ago` : `${Math.round(hrs / 24)} days ago`;
+}
+
+/** Security threats + maintenance across every GitHub repo. */
+function SystemCheck({ systems, loading, onRun }: { systems: SystemsSnapshot | null; loading: boolean; onRun: () => void }) {
+  const [showAll, setShowAll] = useState(false);
+  const findings = systems?.findings ?? [];
+  const shown = showAll ? findings : findings.slice(0, 8);
+  const t = systems?.totals;
+  const verdict = !t ? null
+    : t.threats > 0 ? { text: `${t.threats} threat${t.threats === 1 ? "" : "s"} found`, color: STATUS_COLOR.threat, Icon: ShieldAlert }
+    : t.upkeep > 0 ? { text: "No threats · upkeep due", color: STATUS_COLOR.upkeep, Icon: Wrench }
+    : { text: "All clear", color: STATUS_COLOR.ok, Icon: CheckCircle2 };
+
+  return (
+    <div className="card" style={{ marginBottom: "1.5rem", overflow: "hidden" }}>
+      <div style={{ padding: "1rem 1.15rem", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+        <ShieldCheck size={16} color="var(--accent)" />
+        <div style={{ flex: 1, minWidth: 200 }}>
+          <div style={{ fontWeight: 800, fontSize: "0.92rem" }}>System check</div>
+          <div style={{ fontSize: "0.7rem", color: "var(--text-3)" }}>
+            Security threats and maintenance across every GitHub repo
+            {systems?.owner ? ` · ${systems.owner}` : ""}
+            {systems?.checked_at ? ` · checked ${timeAgo(systems.checked_at)}` : ""}
+          </div>
+        </div>
+        {verdict && (
+          <span style={{
+            display: "inline-flex", alignItems: "center", gap: "0.35rem", fontSize: "0.7rem", fontWeight: 700,
+            color: verdict.color, background: `${verdict.color}14`, border: `1px solid ${verdict.color}40`,
+            borderRadius: 999, padding: "0.28rem 0.7rem",
+          }}>
+            <verdict.Icon size={12} /> {verdict.text}
+          </span>
+        )}
+        {systems?.configured && (
+          <button onClick={onRun} disabled={loading} className="btn-ghost" style={{ minHeight: 0, padding: "0.35rem 0.7rem", fontSize: "0.72rem" }}>
+            <RefreshCw size={12} style={loading ? { animation: "spin 1s linear infinite" } : undefined} />
+            {loading ? "Checking…" : "Run check"}
+          </button>
+        )}
+      </div>
+
+      {loading && !systems ? (
+        <div style={{ padding: "1.1rem 1.15rem", fontSize: "0.82rem", color: "var(--text-3)" }}>Checking every repo…</div>
+      ) : systems && !systems.configured ? (
+        <div style={{ padding: "1.1rem 1.15rem", fontSize: "0.83rem", color: "var(--text-2)", lineHeight: 1.6 }}>
+          <div style={{ fontWeight: 800, color: "var(--text-1)", marginBottom: "0.25rem" }}>Connect GitHub to switch the check on</div>
+          Create a fine-grained token at github.com → Settings → Developer settings → Personal access tokens, with
+          access to <strong>All repositories</strong> and read-only permission for Metadata, Administration,
+          Dependabot alerts, Secret scanning alerts, Code scanning alerts, Actions and Pull requests. Add it to the
+          hub&apos;s environment as <code>GITHUB_TOKEN</code> and redeploy.
+        </div>
+      ) : systems?.error ? (
+        <div style={{ padding: "1.1rem 1.15rem", fontSize: "0.82rem", color: "#d97706" }}>{systems.error}</div>
+      ) : systems && t ? (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: "0.75rem", padding: "1rem 1.15rem 0.25rem" }}>
+            <Tile icon={GitBranch} label="Repos checked" value={String(t.repos)} note="owned, non-fork" />
+            <Tile icon={ShieldAlert} label="Critical / high" value={`${t.critical} / ${t.high}`} note="security threats" warn={t.critical + t.high > 0} />
+            <Tile icon={ShieldCheck} label="All threats" value={String(t.threats)} note="open alerts" warn={t.threats > 0} />
+            <Tile icon={Wrench} label="Upkeep" value={String(t.upkeep)} note="maintenance items" warn={t.upkeep > 0} />
+          </div>
+
+          {findings.length > 0 && (
+            <div style={{ padding: "0.75rem 1.15rem 0.25rem" }}>
+              {shown.map((f, i) => (
+                <div key={`${f.repo}-${f.url ?? f.title}-${i}`} style={{ display: "flex", gap: "0.6rem", padding: "0.5rem 0", borderTop: i ? "1px solid var(--border)" : "none", alignItems: "flex-start" }}>
+                  <span style={{
+                    flexShrink: 0, marginTop: 2, fontSize: "0.58rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.06em",
+                    color: SEV_COLOR[f.severity], border: `1px solid ${SEV_COLOR[f.severity]}55`, borderRadius: 6, padding: "0.1rem 0.35rem", minWidth: 58, textAlign: "center",
+                  }}>
+                    {f.kind === "threat" ? f.severity : "upkeep"}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: "0.82rem", fontWeight: 700 }}>
+                      <span style={{ color: "var(--text-3)" }}>{f.repo} · </span>{f.title}
+                    </div>
+                    {f.detail && <div style={{ fontSize: "0.74rem", color: "var(--text-2)", marginTop: 2 }}>{f.detail}</div>}
+                  </div>
+                  {f.url && (
+                    <a href={f.url} target="_blank" rel="noopener noreferrer" aria-label="Open on GitHub" style={{ color: "var(--text-3)", flexShrink: 0, marginTop: 2 }}>
+                      <ExternalLink size={13} />
+                    </a>
+                  )}
+                </div>
+              ))}
+              {findings.length > 8 && (
+                <button onClick={() => setShowAll(!showAll)} className="btn-ghost" style={{ minHeight: 0, padding: "0.3rem 0.65rem", fontSize: "0.7rem", margin: "0.35rem 0" }}>
+                  {showAll ? "Show fewer" : `Show all ${findings.length}`}
+                </button>
+              )}
+            </div>
+          )}
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", padding: "0.75rem 1.15rem 1rem" }}>
+            {(systems.repos ?? []).map((r) => (
+              <a key={r.name} href={r.url} target="_blank" rel="noopener noreferrer"
+                title={`${r.status === "ok" ? "Healthy" : r.status === "threat" ? "Security threat" : "Upkeep due"}${r.private ? "" : " · public repo"}${r.archived ? " · archived" : ""}`}
+                style={{
+                  display: "inline-flex", alignItems: "center", gap: "0.35rem", textDecoration: "none",
+                  fontSize: "0.72rem", fontWeight: 600, color: "var(--text-2)",
+                  border: "1px solid var(--border-2)", borderRadius: 999, padding: "0.22rem 0.6rem",
+                  opacity: r.archived ? 0.6 : 1,
+                }}>
+                <span style={{ width: 7, height: 7, borderRadius: "50%", background: STATUS_COLOR[r.status] }} />
+                {r.name}{!r.private && <span style={{ color: "var(--text-3)", fontSize: "0.62rem" }}>public</span>}
+              </a>
+            ))}
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 export default function DirectionsPage() {
   const [xero, setXero] = useState<XeroSnapshot | null>(null);
   const [pnl, setPnl] = useState<Pnl | null>(null);
   const [growth, setGrowth] = useState<GrowthSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
+  const [systems, setSystems] = useState<SystemsSnapshot | null>(null);
+  const [systemsLoading, setSystemsLoading] = useState(true);
   const [chat, setChat] = useState<ChatMsg[]>([]);
   const [question, setQuestion] = useState("");
   const [thinking, setThinking] = useState(false);
@@ -289,8 +433,16 @@ export default function DirectionsPage() {
       })
       .catch(() => {})
       .finally(() => setLoading(false));
-  useEffect(() => { fetchSnapshot(); }, []);
+  // The repo sweep is slower than the money numbers, so it loads on its own
+  const fetchSystems = (fresh = false) =>
+    fetch(`/api/directions/systems${fresh ? "?fresh=1" : ""}`)
+      .then((r) => r.json())
+      .then((d) => { if (d && typeof d.configured === "boolean") setSystems(d); })
+      .catch(() => {})
+      .finally(() => setSystemsLoading(false));
+  useEffect(() => { fetchSnapshot(); fetchSystems(); }, []);
   const load = () => { setLoading(true); fetchSnapshot(true); };
+  const runSystems = () => { setSystemsLoading(true); fetchSystems(true); };
 
   useEffect(() => {
     threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: "smooth" });
@@ -346,7 +498,7 @@ export default function DirectionsPage() {
               <Compass size={22} style={{ color: "#818cf8" }} /> Directions
             </h1>
             <p style={{ color: "rgba(226,232,240,0.75)", fontSize: "0.85rem", margin: "0.3rem 0 0" }}>
-              The money, the growth, and an advisor that reads both.
+              The money, the growth, your systems, and an advisor that reads all three.
             </p>
           </div>
           {xero?.configured && !xero.error && (
@@ -432,13 +584,17 @@ export default function DirectionsPage() {
         </div>
       )}
 
+      {/* ── System check (GitHub) ── */}
+      <h2 style={{ fontSize: "0.8rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--text-3)", margin: "0.5rem 0 0.6rem" }}>Systems</h2>
+      <SystemCheck systems={systems} loading={systemsLoading} onRun={runSystems} />
+
       {/* ── AI advisor ── */}
       <div className="card" style={{ display: "flex", flexDirection: "column", overflow: "hidden" }}>
         <div style={{ padding: "1rem 1.15rem", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: "0.5rem" }}>
           <Sparkles size={16} color="var(--accent)" />
           <div>
-            <div style={{ fontWeight: 800, fontSize: "0.92rem" }}>Growth advisor</div>
-            <div style={{ fontSize: "0.7rem", color: "var(--text-3)" }}>Claude, briefed with the live numbers above — ask it how to grow the business.</div>
+            <div style={{ fontWeight: 800, fontSize: "0.92rem" }}>Growth &amp; systems advisor</div>
+            <div style={{ fontSize: "0.7rem", color: "var(--text-3)" }}>Claude, briefed with the live numbers and system check above — ask about growth, threats or maintenance.</div>
           </div>
         </div>
 
@@ -471,7 +627,7 @@ export default function DirectionsPage() {
           onSubmit={(e) => { e.preventDefault(); ask(); }}
           style={{ display: "flex", gap: "0.5rem", padding: "0.85rem 1.15rem", borderTop: "1px solid var(--border)" }}
         >
-          <input className="field" placeholder="Ask about growing the business…" value={question}
+          <input className="field" placeholder="Ask about growth, threats or maintenance…" value={question}
             onChange={(e) => setQuestion(e.target.value)} style={{ flex: 1 }} />
           <button type="submit" className="btn-primary" disabled={thinking || !question.trim()}>
             <Send size={14} /> {thinking ? "Thinking…" : "Ask"}
